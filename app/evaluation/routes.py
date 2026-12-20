@@ -351,9 +351,10 @@ def run_evaluation(
 
         try:
             answer_result = generate_answer(
+                use_cache=False,
                 question=question,
                 principal_id=principal_id,
-                top_k=5,
+                top_k=3,
             )
 
             latency_ms = round(

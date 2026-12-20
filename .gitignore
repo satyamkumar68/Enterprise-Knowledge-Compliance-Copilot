@@ -65,3 +65,21 @@ logs/
 improve-*.md
 SKILL*.md
 improvement.md
+
+# Local questionnaire and draft answers
+/Enterprise_Knowledge_Compliance_Copilot_Questionnaire.md
+/answer.md
+
+# Local test and benchmark output. Keep published samples explicitly.
+/coverage.xml
+.coverage.*
+.ruff_cache/
+.mypy_cache/
+*.tsbuildinfo
+/eval/results/*.json
+/eval/results/*.jsonl
+/eval/results/RESULTS.md
+!/eval/results/first_before.jsonl
+!/eval/results/first_fresh.jsonl
+!/eval/results/phase3_final.jsonl
+!/eval/results/phase3_final_retrieval.json

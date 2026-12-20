@@ -741,7 +741,7 @@ function exportRunToCSV(run) {
         "Expected Document IDs",
         "Retrieved Document IDs",
         "Source Count",
-        "Confidence Score",
+        "Source Similarity",
     ];
 
     const escapeCsv = (val) => {
@@ -1513,13 +1513,13 @@ export default function Evaluation({ apiBaseUrl = "" }) {
                                                         undefined && (
                                                         <span
                                                             className="eval-badge badge-confidence"
-                                                            title="Retrieval confidence score"
+                                                            title="Mean question-to-source similarity"
                                                         >
                                                             {(
                                                                 result.confidence_score *
                                                                 100
                                                             ).toFixed(0)}
-                                                            % conf
+                                                            % similarity
                                                         </span>
                                                     )}
 

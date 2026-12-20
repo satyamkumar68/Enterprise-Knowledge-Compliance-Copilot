@@ -2,12 +2,16 @@
 import unittest
 from unittest.mock import patch
 
-from app.retrieval.retriever import retrieve_chunks
+from app.retrieval.retriever import _check_restricted_documents, retrieve_chunks
 
 
 class TestRetriever(unittest.TestCase):
 
     def setUp(self):
+        # Keep audit assertions deterministic and inside the DB mock lifetime.
+        scheduler = patch("app.retrieval.retriever._schedule_audit", _check_restricted_documents)
+        scheduler.start()
+        self.addCleanup(scheduler.stop)
         # Mock database access, embeddings, query rewriting, and audit logging.
         self.connect_patcher = patch(
             "app.retrieval.retriever.get_connection"

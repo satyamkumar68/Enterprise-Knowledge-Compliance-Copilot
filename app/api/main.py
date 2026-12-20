@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +34,7 @@ from app.core.config import (
     DEFAULT_TOP_K,
 )
 from app.core.ollama_client import post_ollama
-from app.generation.answer import generate_answer, stream_answer
+from app.generation.answer import generate_answer, resolve_generation_model, stream_answer
 from app.ingestion.loaders import SUPPORTED_EXTENSIONS
 from app.ingestion.pipeline import ingest_document
 
@@ -110,31 +111,27 @@ def check_ollama_health() -> dict:
     return info
 
 
-def warmup_ollama_models():
+def warmup_ollama_models(loaded=()):
     """Background warm-up to pre-load embedding and generation models into memory with keep_alive."""
-    try:
-        post_ollama(
-            "/api/embed",
-            {"model": EMBEDDING_MODEL, "input": "copilot warm up", "keep_alive": OLLAMA_KEEP_ALIVE},
-            timeout=10.0,
-        )
-        post_ollama(
-            "/api/chat",
-            {
-                "model": GENERATION_MODEL,
-                "messages": [{"role": "user", "content": "ping"}],
-                "stream": False,
-                "keep_alive": OLLAMA_KEEP_ALIVE,
-                "options": {"num_predict": 1},
-            },
-            timeout=15.0,
-        )
-        logger.info(
-            "Ollama models pre-warmed and resident in memory (%s keep-alive).",
-            OLLAMA_KEEP_ALIVE,
-        )
-    except Exception as exc:
-        logger.debug("Ollama background warm-up skipped or failed: %s", exc)
+    resident = {name.removesuffix(":latest") for name in loaded}
+    requests = [
+        ("/api/embed", {"model": EMBEDDING_MODEL, "input": "copilot warm up"}),
+        ("/api/chat", {
+            "model": resolve_generation_model(),
+            "messages": [],
+            "stream": False,
+            "think": False,
+        }),
+    ]
+    for endpoint, payload in requests:
+        if payload["model"].removesuffix(":latest") in resident:
+            continue
+        try:
+            post_ollama(
+                endpoint, {**payload, "keep_alive": OLLAMA_KEEP_ALIVE}, timeout=30.0,
+            ).raise_for_status()
+        except Exception:
+            logger.warning("Could not warm up %s", payload["model"], exc_info=True)
 
 
 def startup_dependency_checks():
@@ -151,12 +148,11 @@ def startup_dependency_checks():
             FAST_GENERATION_MODEL,
             ollama_info["fast_generation_model_available"],
         )
-        if ollama_info.get("loaded_models"):
-            logger.info("Active Ollama models resident in memory: %s", ollama_info["loaded_models"])
-        else:
-            logger.info("Triggering non-blocking background model warm-up into RAM/VRAM...")
-            import threading
-            threading.Thread(target=warmup_ollama_models, daemon=True).start()
+        threading.Thread(
+            target=warmup_ollama_models,
+            args=(ollama_info.get("loaded_models") or [],),
+            daemon=True,
+        ).start()
 
         if not ollama_info["embedding_model_available"]:
             logger.warning(

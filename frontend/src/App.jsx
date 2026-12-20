@@ -1,3 +1,5 @@
+import { resolveFollowUp } from "./followUp.js";
+import { readAnswerStream } from "./answerStream.js";
 
 import { useEffect, useState } from "react";
 import {
@@ -214,76 +216,10 @@ async function askBackendStream(question, topK = 3, onChunk, onSources, modelPro
   }
 
   if (!response.body) {
-    return await askBackend(question, topK);
+    return await askBackend(question, topK, modelProfile);
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let accumulatedAnswer = "";
-  let finalResult = null;
-  let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split("\n\n");
-    buffer = blocks.pop() || "";
-
-    for (const block of blocks) {
-      const trimmed = block.trim();
-      if (!trimmed) continue;
-
-      let eventType = "message";
-      let dataText = "";
-
-      for (const line of trimmed.split("\n")) {
-        if (line.startsWith("event:")) {
-          eventType = line.substring(6).trim();
-        } else if (line.startsWith("data:")) {
-          dataText = line.substring(5).trim();
-        }
-      }
-
-      if (!dataText) continue;
-
-      try {
-        const parsed = JSON.parse(dataText);
-        if (eventType === "start" || parsed.event === "start") {
-          if (Array.isArray(parsed.sources) && onSources) {
-            onSources(parsed.sources);
-          }
-        } else if (eventType === "token" || parsed.event === "token") {
-          const token = parsed.token || "";
-          accumulatedAnswer += token;
-          if (onChunk) {
-            onChunk(accumulatedAnswer);
-          }
-        } else if (eventType === "done" || parsed.event === "done") {
-          finalResult = parsed;
-        } else if (eventType === "error" || parsed.event === "error") {
-          throw new Error(parsed.error || "Streaming generation error.");
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.includes("Streaming generation error")) {
-          throw err;
-        }
-      }
-    }
-  }
-
-  if (finalResult) {
-    return finalResult;
-  }
-
-  return {
-    answer: accumulatedAnswer,
-    clean_answer: accumulatedAnswer,
-    abstained: accumulatedAnswer.length === 0,
-    sources: [],
-    confidence_score: null,
-  };
+  return readAnswerStream(response.body, onChunk, onSources);
 }
 
 function createMessageId() {
@@ -442,6 +378,7 @@ function App() {
 
     if (!text || loading) return;
 
+    const resolvedQuestion = resolveFollowUp(text, messages.at(-1));
     const messageId = createMessageId();
 
     setMessages((previous) => [
@@ -449,6 +386,7 @@ function App() {
       {
         id: messageId,
         question: text,
+        resolvedQuestion,
         status: "loading",
         answer: "",
         abstained: false,
@@ -465,7 +403,7 @@ function App() {
 
     try {
       const result = await askBackendStream(
-        text,
+        resolvedQuestion,
         3,
         (partialText) => {
           setMessages((previous) =>
@@ -527,6 +465,8 @@ function App() {
             ? {
               ...message,
               status: "error",
+              answer: "",
+              sources: [],
               error: errorMessage,
             }
             : message
@@ -870,6 +810,9 @@ function App() {
                       <div>
                         <span className="message-author">You</span>
                         <p>{message.question}</p>
+                        {message.resolvedQuestion && message.resolvedQuestion !== message.question && (
+                          <small>{message.resolvedQuestion}</small>
+                        )}
                       </div>
                     </div>
 
@@ -952,18 +895,18 @@ function App() {
                               {!message.abstained && message.confidenceScore !== null && (
                                 <span
                                   className="confidence-pill"
-                                  title={`Retrieval confidence score: ${Math.round(message.confidenceScore * 100)}%`}
+                                  title={`Mean question-to-source similarity: ${Math.round(message.confidenceScore * 100)}%`}
                                 >
-                                  {Math.round(message.confidenceScore * 100)}% confidence
+                                  {Math.round(message.confidenceScore * 100)}% similarity
                                 </span>
                               )}
 
                               {message.model && (
                                 <span
                                   className="model-tag-pill"
-                                  title={`Generated with model: ${message.model}`}
+                                  title={message.model === "extractive" ? "Quoted from the cited passage" : `Generated with model: ${message.model}`}
                                 >
-                                  {message.model.includes("1.5b") ? "⚡ 1.5B Fast" : "🎯 4B Standard"}
+                                  {message.model === "extractive" ? "Source excerpt" : message.model.includes("1.5b") ? "⚡ 1.5B Compact" : "🎯 4B Standard"}
                                 </span>
                               )}
                             </div>
@@ -1036,7 +979,7 @@ function App() {
                           messages[messages.length - 1];
 
                         if (lastMessage?.status === "error") {
-                          submitQuestion(lastMessage.question);
+                          submitQuestion(lastMessage.resolvedQuestion || lastMessage.question);
                         }
                       }}
                       disabled={loading}
@@ -1117,10 +1060,10 @@ function App() {
                         type="button"
                         className={`profile-pill-btn ${modelProfile === "fast" ? "active" : ""}`}
                         onClick={() => handleModelProfileChange("fast")}
-                        title="Fast Model (1.5B): ~2× faster answers for rapid lookups"
+                        title="Smaller model. Speed depends on hardware and model loading."
                       >
                         <Zap size={12} />
-                        <span>Fast (1.5B)</span>
+                        <span>Compact (1.5B)</span>
                       </button>
                     </div>
                   </div>

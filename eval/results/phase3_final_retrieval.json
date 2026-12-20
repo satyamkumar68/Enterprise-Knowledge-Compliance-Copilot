@@ -1,0 +1,43 @@
+{
+  "retrieval": {
+    "keyword_only": {
+      "recall_at_3": 14.89,
+      "recall_at_5": 14.89,
+      "recall_at_10": 14.89,
+      "mrr": 0.1489,
+      "latency_p50_ms": 55.96,
+      "latency_p95_ms": 82.55
+    },
+    "vector_only": {
+      "recall_at_3": 100.0,
+      "recall_at_5": 100.0,
+      "recall_at_10": 100.0,
+      "mrr": 0.9787,
+      "latency_p50_ms": 5.39,
+      "latency_p95_ms": 9.13
+    },
+    "hybrid": {
+      "recall_at_3": 100.0,
+      "recall_at_5": 100.0,
+      "recall_at_10": 100.0,
+      "mrr": 0.9787,
+      "latency_p50_ms": 6.51,
+      "latency_p95_ms": 8.62
+    },
+    "hybrid_rerank": {
+      "recall_at_3": 100.0,
+      "recall_at_5": 100.0,
+      "recall_at_10": 100.0,
+      "mrr": 0.9894,
+      "latency_p50_ms": 6.26,
+      "latency_p95_ms": 8.25
+    }
+  },
+  "rbac": {
+    "restricted_queries_tested": 12,
+    "unauthorized_leakage_events": 0,
+    "leakage_rate_pct": 0.0,
+    "authorized_retrieval_rate_pct": 100.0,
+    "status": "PASS"
+  }
+}

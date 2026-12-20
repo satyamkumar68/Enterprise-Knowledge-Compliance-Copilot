@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import patch
 
+from app.generation.cache import AnswerCache
 from app.generation.answer import (
     ABSTENTION_MESSAGE,
     generate_answer,
@@ -11,6 +12,10 @@ from app.generation.answer import (
 class TestAnswerGeneration(unittest.TestCase):
 
     def setUp(self):
+        # Each test supplies a different model response to the same question.
+        cache = patch("app.generation.answer.answer_cache", AnswerCache())
+        cache.start()
+        self.addCleanup(cache.stop)
         self.chunks = [
             {
                 "document_id": 4,

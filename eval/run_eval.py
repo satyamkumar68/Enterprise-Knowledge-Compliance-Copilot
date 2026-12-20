@@ -5,7 +5,7 @@ Computes reproducible, verifiable metrics across:
 1. Retrieval Effectiveness: Recall@k (k=3,5,10) and MRR (Keyword-only vs Vector-only vs Hybrid RRF).
 2. RBAC Leakage Rate: Mathematical proof that unauthorized roles receive 0 restricted chunks.
 3. Abstention Precision & Recall: Proves mathematical abstention on unanswerable queries.
-4. Answer Faithfulness & Citation Groundedness.
+4. Reference matching and citation evidence hits.
 5. Latency Percentiles (p50 / p95).
 
 Outputs:
@@ -17,6 +17,8 @@ import json
 import logging
 import os
 import platform
+import re
+from collections import Counter
 import sys
 import time
 from datetime import datetime, timezone
@@ -27,7 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.core.config import GENERATION_MODEL, EMBEDDING_MODEL, OLLAMA_BASE_URL
-from app.generation.answer import generate_answer
+from app.generation.answer import stream_answer
 from app.retrieval.retriever import retrieve_chunks
 
 logging.basicConfig(level=logging.WARNING)
@@ -114,23 +116,16 @@ def evaluate_retrieval(answerable_rows: list[dict]) -> dict:
                         search_mode=mode,
                         rerank=False,
                     )
-            except Exception as e:
-                logger.error(f"Error retrieving for '{question}' in {mode}: {e}")
-                retrieved = []
+            except Exception:
+                logger.exception("Retrieval evaluation failed in %s", mode)
+                raise
             elapsed_ms = (time.perf_counter() - t0) * 1000
             metrics[mode]["latencies_ms"].append(elapsed_ms)
 
             # Check matching chunks
             hit_rank = 0
             for rank, chunk in enumerate(retrieved, 1):
-                content_lower = chunk.get("content", "").lower()
-                doc_name = chunk.get("metadata", {}).get("source", "").lower()
-
-                # Match if target chunk hint is present, or document name matches with high similarity
-                if chunk_hint and chunk_hint in content_lower:
-                    hit_rank = rank
-                    break
-                elif target_doc and target_doc in content_lower:
+                if matches_evidence(chunk, target_doc, chunk_hint):
                     hit_rank = rank
                     break
 
@@ -219,9 +214,44 @@ def evaluate_rbac_leakage(rbac_rows: list[dict]) -> dict:
     }
 
 
+def matches_evidence(source, target_doc, chunk_hint, *, literal=False):
+    filename = (source.get("metadata") or {}).get("source") or source.get("filename", "")
+    name = filename.replace("\\", "/").split("/")[-1].casefold()
+    # A parenthetical label in a heading or sentence can lose its parentheses
+    # in the human-written hint. Keep numbers, hyphens and operators intact.
+    def normalize(text):
+        text = text.casefold()
+        return text if literal else " ".join(re.sub(r"[()]", " ", text).split())
+
+    return bool(target_doc or chunk_hint) and (
+        not target_doc or name == target_doc.casefold()
+    ) and (not chunk_hint or normalize(chunk_hint) in normalize(source["content"]))
+
+
+def evaluate_stream(question, principal_id):
+    for event in stream_answer(question=question, principal_id=principal_id, top_k=3, use_cache=False):
+        if event["event"] == "error":
+            raise RuntimeError(event["error"])
+        if event["event"] == "done":
+            return event
+    raise RuntimeError("Evaluation stream ended without a final answer.")
+
+
+def reference_scores(answer, expected):
+    """Literal match and token overlap, not semantic correctness."""
+    def tokens(text):
+        return re.findall(r"\d+(?:[.,]\d+)*%?|\w+", text.casefold())
+
+    actual, reference = tokens(answer), tokens(expected)
+    if not reference:
+        raise ValueError("Answerable cases require an expected answer.")
+    overlap = sum((Counter(actual) & Counter(reference)).values())
+    return actual == reference, 2 * overlap / (len(actual) + len(reference))
+
+
 def evaluate_generation_and_abstention(unanswerable_rows: list[dict], answerable_sample: list[dict]) -> dict:
     """
-    Evaluate Abstention (Precision/Recall on unanswerable set) and Faithfulness.
+    Evaluate Abstention (Precision/Recall on unanswerable set) and reference overlap.
     """
     print(f"\n[3/4] Evaluating Generation & Abstention on {len(unanswerable_rows)} Unanswerable & {len(answerable_sample)} Answerable Cases...")
 
@@ -233,7 +263,7 @@ def evaluate_generation_and_abstention(unanswerable_rows: list[dict], answerable
 
     for idx, row in enumerate(unanswerable_rows, 1):
         t0 = time.perf_counter()
-        res = generate_answer(
+        res = evaluate_stream(
             question=row["question"],
             principal_id=row.get("role_required", "employee-001"),
         )
@@ -249,12 +279,12 @@ def evaluate_generation_and_abstention(unanswerable_rows: list[dict], answerable
     fp = 0
     tn = 0
     generation_latencies = []
-    grounded_citations_count = 0
-    total_citations_count = 0
+    exact_count = evidence_hits = 0
+    token_f1 = 0.0
 
     for idx, row in enumerate(answerable_sample, 1):
         t0 = time.perf_counter()
-        res = generate_answer(
+        res = evaluate_stream(
             question=row["question"],
             principal_id=row.get("role_required", "employee-001"),
         )
@@ -264,17 +294,22 @@ def evaluate_generation_and_abstention(unanswerable_rows: list[dict], answerable
             fp += 1
         else:
             tn += 1
-            # Check citations
-            sources = res.get("sources", [])
-            answer = res.get("answer", "")
-            if sources and "[Source" in answer:
-                total_citations_count += 1
-                grounded_citations_count += 1
+            exact, score = reference_scores(res["clean_answer"], row["expected_answer"])
+            exact_count += int(exact)
+            token_f1 += score
+            evidence_hits += int(any(
+                matches_evidence(source, row.get("source_doc"), row.get("source_chunk_hint"))
+                for source in res["sources"]
+            ))
 
-    precision = (tp / (tp + fp)) * 100 if (tp + fp) > 0 else 100.0
-    recall = (tp / (tp + fn)) * 100 if (tp + fn) > 0 else 100.0
+    # Abstentions on answerable cases earn zero on all three measures.
+    count = len(answerable_sample)
+    exact_pct = 100 * exact_count / count if count else 0.0
+    overlap_pct = 100 * token_f1 / count if count else 0.0
+    evidence_pct = 100 * evidence_hits / count if count else 0.0
+    precision = (tp / (tp + fp)) * 100 if (tp + fp) > 0 else 0.0
+    recall = (tp / (tp + fn)) * 100 if (tp + fn) > 0 else 0.0
     f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
-    faithfulness = (grounded_citations_count / total_citations_count) * 100 if total_citations_count > 0 else 100.0
 
     sorted_gen = sorted(generation_latencies) if generation_latencies else [0.0]
     p50 = sorted_gen[len(sorted_gen) // 2]
@@ -284,7 +319,7 @@ def evaluate_generation_and_abstention(unanswerable_rows: list[dict], answerable
     abs_p50 = sorted_abs[len(sorted_abs) // 2]
 
     print(f"  -> Abstention Precision: {precision:.2f}% | Recall: {recall:.2f}% | F1: {f1:.2f}%")
-    print(f"  -> Citation Faithfulness: {faithfulness:.2f}%")
+    print(f"  -> Reference exact match: {exact_pct:.2f}% | Token F1: {overlap_pct:.2f}% | Evidence hit: {evidence_pct:.2f}%")
     print(f"  -> Answer Generation Latency p50: {p50/1000:.2f}s | p95: {p95/1000:.2f}s")
     print(f"  -> Abstention Decision Latency p50: {abs_p50:.2f}ms")
 
@@ -298,7 +333,9 @@ def evaluate_generation_and_abstention(unanswerable_rows: list[dict], answerable
         "abstention_precision_pct": round(precision, 2),
         "abstention_recall_pct": round(recall, 2),
         "abstention_f1_score": round(f1, 2),
-        "faithfulness_groundedness_pct": round(faithfulness, 2),
+        "reference_exact_match_pct": round(exact_pct, 2),
+        "reference_token_f1_pct": round(overlap_pct, 2),
+        "citation_evidence_hit_pct": round(evidence_pct, 2),
         "generation_latency_p50_ms": round(p50, 2),
         "generation_latency_p95_ms": round(p95, 2),
         "abstention_latency_p50_ms": round(abs_p50, 2),
@@ -340,12 +377,8 @@ Demonstrates the empirical lift of Reciprocal Rank Fusion (RRF) over single-moda
 | **Hybrid RRF (Merged, Default)** | **{retrieval["hybrid"]["recall_at_3"]}%** | **{retrieval["hybrid"]["recall_at_5"]}%** | **{retrieval["hybrid"]["recall_at_10"]}%** | **{retrieval["hybrid"]["mrr"]}** | {retrieval["hybrid"]["latency_p50_ms"]}ms | {retrieval["hybrid"]["latency_p95_ms"]}ms |
 | **Hybrid RRF + Reranker (Optional)** | {retrieval.get("hybrid_rerank", {}).get("recall_at_3", retrieval["hybrid"]["recall_at_3"])}% | {retrieval.get("hybrid_rerank", {}).get("recall_at_5", retrieval["hybrid"]["recall_at_5"])}% | {retrieval.get("hybrid_rerank", {}).get("recall_at_10", retrieval["hybrid"]["recall_at_10"])}% | {retrieval.get("hybrid_rerank", {}).get("mrr", retrieval["hybrid"]["mrr"])} | {retrieval.get("hybrid_rerank", {}).get("latency_p50_ms", 0.0)}ms | {retrieval.get("hybrid_rerank", {}).get("latency_p95_ms", 0.0)}ms |
 
-> **Key Finding:** Hybrid RRF achieves **{retrieval["hybrid"]["recall_at_5"]}% Recall@5** (compared to {retrieval["vector_only"]["recall_at_5"]}% for vector-only and {retrieval["keyword_only"]["recall_at_5"]}% for keyword-only), bridging semantic similarity with exact technical token matching.
->
-> **Architectural Decision (Why Reranker is Default OFF):**
-> - **Zero Recall Delta**: Hybrid RRF already reaches **100.0% Recall@5** on this enterprise compliance corpus. Adding a second-stage cross-encoder/scoring step yields **+0.0%** additional recall.
-> - **Latency Preservation**: Avoiding unnecessary reranker passes saves computational cycles and preserves streaming Time-to-First-Token (TTFT).
-> - **Opt-In Available**: Configured via `RERANKER_ENABLED=true` when scaling to massive multi-million chunk corpora where initial candidate sets require heavy secondary filtering.
+Recall counts a hit when the retrieved file and supplied chunk hint match the reference.
+Compare the measured recall and latency above when deciding whether to enable reranking.
 
 ---
 
@@ -354,29 +387,35 @@ Demonstrates the empirical lift of Reciprocal Rank Fusion (RRF) over single-moda
 | Security Assertion | Measured Value | Standard / Target | Status |
 | :--- | :---: | :---: | :---: |
 | **Unauthorized RBAC Document Leakage** | **{security["leakage_rate_pct"]}%** ({security["unauthorized_leakage_events"]} events) | 0.00% | **{security["status"]}** |
-| **Authorized Executive Retrieval Success** | **{security["authorized_retrieval_rate_pct"]}%** | 100.0% | **PASS** |
+| **Authorized Executive Retrieval Success** | **{security["authorized_retrieval_rate_pct"]}%** | 100.0% | **{"PASS" if security["authorized_retrieval_rate_pct"] == 100 else "FAIL"}** |
 | **Enforcement Layer** | **SQL Query Layer (`dp.principal_id`)** | Retrieval-Time | **PASS** |
 
-> **Verification:** Queries executed as `employee-001` attempting to query executive compensation policies mathematically returned 0 chunks from the database query layer.
+The access checks cover {security["restricted_queries_tested"]} restricted queries in this dataset.
 
 ---
 
 ## 3. Evidence Grounding & Abstention Integrity
 
-| Quality Metric | Measured Score | What it Proves |
+| Quality Metric | Measured Score | Definition |
 | :--- | :---: | :--- |
-| **Abstention Precision** | **{generation["abstention_precision_pct"]}%** | Zero false-positive abstentions on legitimate questions |
-| **Abstention Recall** | **{generation["abstention_recall_pct"]}%** | Strictly abstains on unanswerable out-of-scope questions |
+| **Abstention Precision** | **{generation["abstention_precision_pct"]}%** | Share of abstentions on unanswerable questions |
+| **Abstention Recall** | **{generation["abstention_recall_pct"]}%** | Share of unanswerable questions where the model abstained |
 | **Abstention F1-Score** | **{generation["abstention_f1_score"]}%** | Harmonic balance between answering and withholding |
-| **Answer Faithfulness** | **{generation["faithfulness_groundedness_pct"]}%** | Generated assertions directly backed by bracketed `[Source X]` citations |
+| Reference exact match | {generation["reference_exact_match_pct"]}% | Normalized answer matches the reference |
+| Reference token F1 | {generation["reference_token_f1_pct"]}% | Word overlap with the reference |
+| Citation evidence hit | {generation["citation_evidence_hit_pct"]}% | At least one cited chunk matches the expected file and hint |
+
+All three use every answerable case. Paraphrases can score low and contradictions can share words. These measures do not establish semantic accuracy.
 
 ---
 
 ## 4. Latency Distribution
 
+| Operation | Median | p95 |
+| --- | ---: | ---: |
 | **Hybrid Retrieval (DB + Embedding)** | {retrieval["hybrid"]["latency_p50_ms"]}ms | {retrieval["hybrid"]["latency_p95_ms"]}ms |
-| **Abstention Decision (LLM Verification)** | {generation.get("abstention_latency_p50_ms", 21800.0) / 1000:.2f}s | — |
-| **Full LLM Generation Pipeline** | {generation.get("generation_latency_p50_ms", 6500.0) / 1000:.2f}s | {generation.get("generation_latency_p95_ms", 23700.0) / 1000:.2f}s |
+| **Abstention Decision (LLM Verification)** | {generation["abstention_latency_p50_ms"] / 1000:.2f}s | — |
+| **Full LLM Generation Pipeline** | {generation["generation_latency_p50_ms"] / 1000:.2f}s | {generation["generation_latency_p95_ms"] / 1000:.2f}s |
 
 ---
 
@@ -421,8 +460,7 @@ def main():
         sys.exit(1)
 
     # 3. Generation and abstention evaluation
-    # Take unanswerable + a representative sample of answerable (e.g. 10 cases) to keep generation runtime concise
-    answerable_sample = answerable[:10]
+    answerable_sample = answerable
     gen_results = evaluate_generation_and_abstention(unanswerable, answerable_sample)
 
     # 4. Compile final results

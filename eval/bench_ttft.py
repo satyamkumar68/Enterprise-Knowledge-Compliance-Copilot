@@ -57,16 +57,22 @@ def measure_streaming_ttft(question: str, model_profile: str) -> dict:
     """Measure TTFT, inter-token generation time, and total time using stream_answer."""
     t0 = time.perf_counter()
     first_token_time = None
+    completed = False
     token_count = 0
     start_event_time = None
 
     for item in stream_answer(
+        use_cache=False,
         question=question,
         principal_id=PRINCIPAL_ID,
         top_k=3,
         model_profile=model_profile,
     ):
         event = item.get("event")
+        if event == "error":
+            raise RuntimeError(item["error"])
+        if event == "done":
+            completed = True
         if event == "start":
             start_event_time = time.perf_counter() - t0
         elif event == "token":
@@ -74,6 +80,8 @@ def measure_streaming_ttft(question: str, model_profile: str) -> dict:
             if first_token_time is None:
                 first_token_time = time.perf_counter() - t0
 
+    if not completed or first_token_time is None:
+        raise RuntimeError("Incomplete streaming benchmark")
     total_time = time.perf_counter() - t0
     ttft = first_token_time if first_token_time is not None else total_time
     tokens_per_sec = (token_count / (total_time - ttft)) if (token_count > 0 and total_time > ttft) else 0.0
@@ -91,6 +99,7 @@ def measure_synchronous(question: str, model_profile: str) -> dict:
     """Measure baseline synchronous generate_answer (unoptimized perception)."""
     t0 = time.perf_counter()
     res = generate_answer(
+        use_cache=False,
         question=question,
         principal_id=PRINCIPAL_ID,
         top_k=3,

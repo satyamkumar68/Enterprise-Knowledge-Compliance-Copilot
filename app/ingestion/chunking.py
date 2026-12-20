@@ -37,7 +37,22 @@ def chunk_text(
         return []
 
     chunks: list[str] = []
-    paragraphs = re.split(r"\n\s*\n", text.strip())
+    # Treat adjacent list records with indented fields as separate units.
+    # Otherwise one record's fields can end up under the next record's label.
+    record = re.compile(r"(?m)^[-*+] [^\n]+:\s*(?:\*\*)?[ \t]*\n[ \t]+[-*+] ")
+    paragraphs = []
+    for paragraph in re.split(r"\n\s*\n", text.strip()):
+        starts = [m.start() for m in record.finditer(paragraph)]
+        if len(starts) < 2:
+            paragraphs.append(paragraph)
+            continue
+        # Keep any heading on the first record. A boundary marker resets
+        # overlap without changing the current section.
+        previous = 0
+        for start in starts[1:]:
+            paragraphs.extend((paragraph[previous:start], None))
+            previous = start
+        paragraphs.append(paragraph[previous:])
 
     current_heading = ""
     current_sentences: list[str] = []
@@ -79,6 +94,10 @@ def chunk_text(
         return overlap_sentences
 
     for paragraph in paragraphs:
+        if paragraph is None:
+            flush_chunk(current_heading, current_sentences)
+            current_sentences = []
+            continue
         paragraph = paragraph.strip()
         if not paragraph:
             continue

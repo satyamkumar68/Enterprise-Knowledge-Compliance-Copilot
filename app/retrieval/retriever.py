@@ -1,6 +1,8 @@
 
 import logging
-import threading
+import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
 import time
 
 from app.core.audit import log_audit_event
@@ -12,6 +14,21 @@ from app.retrieval.reranker import rerank_chunks
 
 
 logger = logging.getLogger(__name__)
+
+
+_audit_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="retrieval-audit")
+_audit_slots = BoundedSemaphore(16)
+
+
+def _schedule_audit(vector, principal):
+    # Apply backpressure instead of dropping checks or growing an unbounded queue.
+    _audit_slots.acquire()
+    try:
+        future = _audit_pool.submit(_check_restricted_documents, vector, principal)
+    except Exception:
+        _audit_slots.release()
+        raise
+    future.add_done_callback(lambda _: _audit_slots.release())
 
 
 RESTRICTED_SIMILARITY_THRESHOLD = 0.35
@@ -100,7 +117,13 @@ def retrieve_chunks(
 
     clean_question = question.strip()
     should_rerank = RERANKER_ENABLED if rerank is None else rerank
-    fetch_limit = min(20, top_k * 3) if should_rerank else top_k
+    # Dense retrieval can confuse similar identifiers. Rerank the authorized
+    # candidate pool for exact code hits without an additional model call.
+    codes = set(re.findall(r"\b[a-z]+-\d+\b", clean_question.casefold())) if search_mode == "hybrid" else set()
+    fetch_limit = min(20, top_k * 3) if should_rerank or codes else top_k
+
+    effective_max_distance = max_distance if max_distance is not None else RELEVANCE_THRESHOLD
+    cutoff = effective_max_distance if effective_max_distance is not None else 2.0
 
     # Stage 0: Query rewriting / expansion
     search_query = rewrite_query(clean_question, enabled=rewrite)
@@ -170,6 +193,7 @@ def retrieve_chunks(
                       AND dp.permission = 'read'
                       AND d.status = 'indexed'
                       AND dc.tsv @@ plainto_tsquery('english', %s)
+                      AND (dc.embedding <=> %s::vector) <= %s
                     ORDER BY score DESC
                     LIMIT %s;
                 """
@@ -180,6 +204,8 @@ def retrieve_chunks(
                         search_query,
                         principal_id,
                         search_query,
+                        vector_literal,
+                        cutoff,
                         fetch_limit,
                     ),
                 )
@@ -204,6 +230,7 @@ def retrieve_chunks(
                         WHERE dp.principal_id = %s
                           AND dp.permission = 'read'
                           AND d.status = 'indexed'
+                        ORDER BY rank_vec
                         LIMIT %s * 3
                     ),
                     text_matches AS (
@@ -227,6 +254,7 @@ def retrieve_chunks(
                           AND dp.permission = 'read'
                           AND d.status = 'indexed'
                           AND dc.tsv @@ plainto_tsquery('english', %s)
+                        ORDER BY rank_text
                         LIMIT %s * 3
                     ),
                     combined AS (
@@ -252,6 +280,7 @@ def retrieve_chunks(
                         distance,
                         rrf_score
                     FROM combined
+                    WHERE distance <= %s
                     ORDER BY rrf_score DESC, distance ASC
                     LIMIT %s;
                 """
@@ -268,6 +297,7 @@ def retrieve_chunks(
                         principal_id,
                         search_query,
                         fetch_limit,
+                        cutoff,
                         fetch_limit,
                     ),
                 )
@@ -281,16 +311,7 @@ def retrieve_chunks(
                 len(rows),
             )
 
-    # Check restricted documents in a background thread.
-    threading.Thread(
-        target=_check_restricted_documents,
-        args=(vector_literal, principal_id),
-        daemon=True,
-    ).start()
-
-    effective_max_distance = (
-        max_distance if max_distance is not None else RELEVANCE_THRESHOLD
-    )
+    _schedule_audit(vector_literal, principal_id)
 
     results = []
     for row in rows:
@@ -307,6 +328,13 @@ def retrieve_chunks(
         if len(row) > 5:
             item["score"] = float(row[5])
         results.append(item)
+
+    if codes:
+        def code_hits(chunk):
+            identifiers = re.findall(r"\b[a-z]+-\d+\b", chunk["content"].casefold())
+            return len(codes.intersection(identifiers))
+
+        results.sort(key=code_hits, reverse=True)
 
     # Stage 3: Second-stage reranker (if enabled, re-scores and trims to top_k)
     if should_rerank:

@@ -6,12 +6,40 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
   test:
-    name: Lint, Test & Coverage
+    name: Backend tests and coverage
     runs-on: ubuntu-latest
 
+    env:
+      DATABASE_URL: postgresql://raguser:local_dev_password_change_me@localhost:5432/knowledge_copilot
+      OLLAMA_BASE_URL: http://localhost:11434
+      PYTHONPATH: .
     services:
+      ollama:
+        image: ollama/ollama:latest
+        ports:
+          - 11434:11434
       postgres:
         image: pgvector/pgvector:pg16
         env:
@@ -46,31 +74,21 @@ jobs:
         env:
           PGPASSWORD: local_dev_password_change_me
         run: |
-          psql -h localhost -U raguser -d knowledge_copilot -f app/db/schema.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U raguser -d knowledge_copilot -f app/db/schema.sql
 
-      - name: Run Test Suite (67+ Tests & Security Suites)
-        env:
-          DATABASE_URL: postgresql://raguser:local_dev_password_change_me@localhost:5432/knowledge_copilot
-          OLLAMA_BASE_URL: http://localhost:11434
-          EMBEDDING_MODEL: nomic-embed-text
-          GENERATION_MODEL: qwen3:4b
-          FAST_GENERATION_MODEL: qwen2.5-coder:1.5b
-          PYTHONPATH: .
+      - name: Prepare models and sample documents for live integration tests
         run: |
-          pytest --cov=app --cov-report=term --cov-report=xml -v
+          docker exec "${{ job.services.ollama.id }}" ollama pull nomic-embed-text
+          docker exec "${{ job.services.ollama.id }}" ollama pull qwen3:4b
+          python eval/seed_eval_corpus.py
 
-      - name: Run Evaluation Retrieval Smoke Test
-        env:
-          DATABASE_URL: postgresql://raguser:local_dev_password_change_me@localhost:5432/knowledge_copilot
-          OLLAMA_BASE_URL: http://localhost:11434
-          PYTHONPATH: .
-        run: |
-          python -c "from app.retrieval.retriever import retrieve_chunks; print('Retriever smoke test passed')"
+      - name: Run backend tests
+        run: python -m pytest --cov=app --cov-report=term --cov-report=xml -v
 
   docker-build:
     name: Docker Build Verification
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, frontend]
 
     steps:
       - name: Checkout Code
