@@ -1,27 +1,85 @@
-![Enterprise Knowledge and Compliance Copilot](docs/cover.svg)
+![Knowledge Copilot — permission-aware hybrid RAG](docs/cover.svg)
 
-**Ask a question about a private document and trace the answer back to its source.** PostgreSQL filters passages by read permission before the model sees them. A clear policy match can skip generation entirely.
+**Knowledge Copilot** is a local retrieval-augmented generation (RAG) application for private documents. It searches only the documents a reader can access, shows the source behind an answer and can decline questions the documents don’t cover.
 
-[Try it locally](#run-locally) · [Benchmark](#benchmark) · [Architecture](docs/ARCHITECTURE.md) · [Design decisions](docs/DECISIONS.md) · [Test suite](tests)
+[Interactive case study](https://satyamkumar68.github.io/satyamkumar68/knowledge-copilot.html) · [Run locally](#run-locally) · [Reproduce results](docs/CHUNKING.md) · [Architecture](docs/ARCHITECTURE.md) · [CI](https://github.com/satyamkumar68/Enterprise-Knowledge-Compliance-Copilot/actions/workflows/ci.yml)
 
-## One question, two checks
+## One incident, two different deadlines
 
-> Who must approve employee requests before they can access production databases?
+> What is the response SLA for a Sev-1 incident?
 
-In the [evaluation corpus](eval/golden.jsonl), question 1 names an employee with access to the relevant policy. The [recorded response](eval/results/phase3_final.jsonl) cites written approval from the employee’s direct engineering manager and the Security Operations Team.
+The [incident playbook](eval/corpus/incident_response_playbook.md) gives the response team **30 minutes** to react and **60 minutes** between status updates. Both numbers describe the same incident. The answer needs the right field, and the reader needs a way to check it.
 
-1. **Check permission.** Restrict retrieval to the current user’s documents before ranking passages.
-2. **Check evidence.** Return an excerpt, stream an answer from Ollama, or decline when evidence is insufficient.
+![Knowledge Copilot showing a 30-minute response SLA and the expanded incident policy](docs/incident.jpg)
 
-The small document in the quick start is a separate example. Its wording differs from the evaluation corpus.
+*React interface replaying [recorded answer 15](eval/results/phase3_final.jsonl) with a demo session and a source excerpt from the test corpus.*
 
-## Results at a glance
+<details>
+<summary>What happens when a policy is missing?</summary>
 
-| Mean completion | Before | After |
+The test documents contain no annual gym reimbursement allowance. The assistant declines to give a number. This screenshot replays question 36 using a local test fixture.
+
+![Knowledge Copilot declining an unsupported benefits question](docs/abstention.jpg)
+
+</details>
+
+## How the RAG pipeline works
+
+```mermaid
+flowchart TD
+  D[Documents] --> C[Section-aware chunks] --> I[(PostgreSQL + pgvector)]
+  Q[Question and reader ID] --> P[Restrict both queries by document permissions]
+  I --> P
+  P --> V[Vector search]
+  P --> T[Full-text search]
+  V --> F[Reciprocal rank fusion]
+  T --> F
+  F --> R[Optional reranking] --> E{Evidence}
+  E -->|Clear field| A[Cited excerpt]
+  E -->|Synthesis| G[Local Qwen via Ollama]
+  E -->|Insufficient| N[Decline]
+```
+
+| Decision | Why it matters | Implementation |
+| --- | --- | --- |
+| Keep section context | A deadline should travel with its severity label. | [Chunking](app/ingestion/chunking.py) · [Ingestion](app/ingestion/pipeline.py) |
+| Authorize during search | Both search branches join the reader’s permissions before returning passages. | [Retrieval SQL](app/retrieval/retriever.py) |
+| Combine ranks | Vector distance and text scores use different scales. Each matching list contributes `1 / (60 + rank)`. | [Design decisions](docs/DECISIONS.md) |
+| Rerank selectively | A second pass can move a relevant passage higher. Reranking is off by default. | [Reranker](app/retrieval/reranker.py) |
+| Show the source | The reader can inspect the passage. Similarity alone cannot verify an answer. | [React UI](frontend/src/App.jsx) · [Generation](app/generation) |
+
+## What the evaluation found
+
+The [68-question comparison](eval/results/phase3_comparison.md) uses four development documents, 47 answerable questions and 21 unsupported questions. These are local results on an Intel Core i3-1215U. Both runs bypassed the answer cache and cleared query embeddings between questions.
+
+| Measure | Earlier | Updated |
 | --- | ---: | ---: |
-| 68 questions, same order | 12.59 s | **8.98 s** |
+| Mean completion | 12.59 s | **8.98 s** |
+| Median completion | 11.35 s | 9.71 s |
+| Correct abstentions | 21/21 | 21/21 |
+| Literal citation hint matches | 45/47 | 46/47 |
+| Mean reference token F1 | 62.67% | 69.79% |
 
-That is a **28.7% reduction** on this local workload. [Inspect the comparison and measurement conditions](eval/results/phase3_comparison.md).
+Mean time fell **28.7%**, but 33 of 68 questions became slower. The updated run used direct extraction for 15 questions and Qwen for 53.
+
+### Did hybrid retrieval beat vector search?
+
+[Recorded retrieval results](eval/results/phase3_final_retrieval.json) show a tie at the top three. Reranking moved the expected evidence a little closer to first place.
+
+| Search mode | Recall@3 | Mean reciprocal rank |
+| --- | ---: | ---: |
+| Full-text | 14.89% | 0.1489 |
+| Vector | 100% | 0.9787 |
+| Hybrid | 100% | 0.9787 |
+| Hybrid with reranking | 100% | 0.9894 |
+
+No unauthorized results appeared in 12 restricted-query tests. This small, known corpus cannot establish accuracy or access isolation on other deployments.
+
+### Try an experiment without a model
+
+From a checkout with Python 3.11+, run `python -m eval.audit_snapshot`. It reads the recorded timings and runs five chunking configurations against the Markdown corpus.
+
+At the same 500-character target and 75-character overlap, fixed windows preserved **2 of 4** complete severity records. Section-aware chunks preserved **4 of 4**. Both retained all 47 short reference hints. [Inspect the experiment and its limits →](docs/CHUNKING.md)
 
 ## Run locally
 
@@ -29,6 +87,8 @@ Install Docker Compose and start Ollama on the host. The standard model and
 embedding model are required. Pull `qwen2.5-coder:1.5b` separately for the compact profile.
 
 ```sh
+git clone https://github.com/satyamkumar68/Enterprise-Knowledge-Compliance-Copilot.git
+cd Enterprise-Knowledge-Compliance-Copilot
 ollama pull nomic-embed-text
 ollama pull qwen3:4b
 docker compose up --build -d
@@ -45,91 +105,7 @@ already exists. Keep that token out of Git.
 The Compose setup uses local development credentials. Change those settings
 before deployment. See [deployment](docs/DEPLOY.md) and [security](docs/SECURITY.md).
 
-## How answers work
-
-```mermaid
-flowchart TD
-  Q[Question] --> P[Filter passages by read permission in PostgreSQL]
-  P --> E{Evidence}
-  E -->|Clear policy match| D[Return excerpt]
-  E -->|Needs synthesis| M[Stream answer from Ollama]
-  E -->|Insufficient| A[Decline to answer]
-```
-
-<details>
-<summary>Inspect the full component diagram</summary>
-
-```mermaid
-flowchart TD
-    subgraph Client["Client Tier (React 19 SPA)"]
-        UI["Web UI Dashboard"]
-        SSE["SSE Token Stream Consumer"]
-    end
-
-    subgraph Gateway["FastAPI Application Gateway"]
-        AUTH["Auth & CSRF (scrypt + SHA-256 tokens)"]
-        ROUTER["API Router (/api/v1/ask, /api/v1/documents)"]
-        CACHE["In-Memory LRU Embedding Cache"]
-    end
-
-    subgraph Database["PostgreSQL 16 + pgvector"]
-        HNSW["HNSW Vector Index (m=16, ef=64)"]
-        GIN["Full-Text GIN Index (tsvector)"]
-        RBAC["Retrieval-Time RBAC Filter\n(dp.principal_id = %s)"]
-        RRF["Reciprocal Rank Fusion CTE\n(k = 60 Merge)"]
-        AUDIT["Audit log (audit_events)"]
-    end
-
-    subgraph LLM["Local Inference (Ollama)"]
-        EMBED["nomic-embed-text (768-dim)"]
-        GEN["qwen3:4b (Standard) / qwen2.5-coder:1.5b (Compact)"]
-    end
-
-    UI -->|Submit Question| AUTH
-    AUTH --> ROUTER
-    ROUTER -->|Check Cache| CACHE
-    CACHE -.->|Miss| EMBED
-    ROUTER -->|Query Vector + Keywords| RBAC
-    RBAC --> HNSW
-    RBAC --> GIN
-    HNSW --> RRF
-    GIN --> RRF
-    RRF -->|Top-k Permitted Chunks| ROUTER
-    ROUTER -->|Async Probe: Distance <= 0.35| AUDIT
-    ROUTER -->|Direct lookup| EXTRACT["Cited policy excerpt"]
-    EXTRACT --> SSE
-    ROUTER -->|Question and evidence| GEN
-    GEN -->|Server-Sent Events| SSE
-    SSE --> UI
-```
-
-</details>
-
-
-The retriever combines vector and full-text rankings and favors exact identifier
-matches. Each request checks access again before reusing an answer. The in-memory
-cache holds up to 128 validated responses per process for five minutes. The UI
-shows source similarity, which does not measure factual accuracy.
-
-See [architecture](docs/ARCHITECTURE.md) and [design decisions](docs/DECISIONS.md).
-
-## Benchmark
-
-The [68-question comparison](eval/results/phase3_comparison.md) used four sample
-documents on an Intel Core i3-1215U. The application answer cache was bypassed
-and the query embedding cache was cleared for each question.
-
-| Measure | Previous | Current |
-| --- | ---: | ---: |
-| Mean completion | 12.59 s | 8.98 s |
-| Median completion | 11.35 s | 9.71 s |
-| Correct abstentions | 21/21 | 21/21 |
-| Citations matching the literal reference hint | 45/47 | 46/47 |
-
-Of 68 responses, 15 used direct extraction and 53 used Qwen. The
-[access checks](eval/results/phase3_final_retrieval.json) found no unauthorized
-results in 12 restricted queries. This small development corpus does not establish
-accuracy or access isolation on other deployments.
+To try the screenshot example, upload [the incident playbook](eval/corpus/incident_response_playbook.md) and ask the question above. Use a fresh demo account. Local answers and timings can vary.
 
 ## Development and tests
 
