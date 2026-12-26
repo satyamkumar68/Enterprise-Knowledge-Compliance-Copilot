@@ -12,6 +12,8 @@ PostgreSQL filters results by read permission. The app returns a direct excerpt
 for unambiguous policy lookups and streams other answers from a local Ollama model.
 When evidence is insufficient, the assistant can decline to answer.
 
+[Local setup](#run-locally) · [Retrieval and permissions](#how-answers-work) · [Benchmark](#benchmark) · [Tests](#development-and-tests)
+
 ## Run locally
 
 Install Docker Compose and start Ollama on the host. The standard model and
@@ -35,6 +37,15 @@ The Compose setup uses local development credentials. Change those settings
 before deployment. See [deployment](docs/DEPLOY.md) and [security](docs/SECURITY.md).
 
 ## How answers work
+
+```mermaid
+flowchart TD
+  Q[Question] --> P[Filter passages by read permission in PostgreSQL]
+  P --> E{Evidence}
+  E -->|Clear policy match| D[Return excerpt]
+  E -->|Needs synthesis| M[Stream answer from Ollama]
+  E -->|Insufficient| A[Decline to answer]
+```
 
 ```mermaid
 flowchart TD
