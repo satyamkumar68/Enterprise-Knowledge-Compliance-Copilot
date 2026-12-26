@@ -1,18 +1,27 @@
-# Enterprise Knowledge & Compliance Copilot
+![Enterprise Knowledge and Compliance Copilot](docs/cover.svg)
 
-[![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.14-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.143.0-009688.svg)](https://fastapi.tiangolo.com/)
-[![React](https://img.shields.io/badge/React-19.2-61DAFB.svg)](https://react.dev/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-336791.svg)](https://github.com/pgvector/pgvector)
-[![CI](https://github.com/satyamkumar68/Enterprise-Knowledge-Compliance-Copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/satyamkumar68/Enterprise-Knowledge-Compliance-Copilot/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+**Ask a question about a private document and trace the answer back to its source.** PostgreSQL filters passages by read permission before the model sees them. A clear policy match can skip generation entirely.
 
-Ask questions about local documents and inspect the passages behind each answer.
-PostgreSQL filters results by read permission. The app returns a direct excerpt
-for unambiguous policy lookups and streams other answers from a local Ollama model.
-When evidence is insufficient, the assistant can decline to answer.
+[Try it locally](#run-locally) · [Benchmark](#benchmark) · [Architecture](docs/ARCHITECTURE.md) · [Design decisions](docs/DECISIONS.md) · [Test suite](tests)
 
-[Local setup](#run-locally) · [Retrieval and permissions](#how-answers-work) · [Benchmark](#benchmark) · [Tests](#development-and-tests)
+## One question, two checks
+
+> Who must approve employee requests before they can access production databases?
+
+In the [evaluation corpus](eval/golden.jsonl), question 1 names an employee with access to the relevant policy. The [recorded response](eval/results/phase3_final.jsonl) cites written approval from the employee’s direct engineering manager and the Security Operations Team.
+
+1. **Check permission.** Restrict retrieval to the current user’s documents before ranking passages.
+2. **Check evidence.** Return an excerpt, stream an answer from Ollama, or decline when evidence is insufficient.
+
+The small document in the quick start is a separate example. Its wording differs from the evaluation corpus.
+
+## Results at a glance
+
+| Mean completion | Before | After |
+| --- | ---: | ---: |
+| 68 questions, same order | 12.59 s | **8.98 s** |
+
+That is a **28.7% reduction** on this local workload. [Inspect the comparison and measurement conditions](eval/results/phase3_comparison.md).
 
 ## Run locally
 
@@ -46,6 +55,9 @@ flowchart TD
   E -->|Needs synthesis| M[Stream answer from Ollama]
   E -->|Insufficient| A[Decline to answer]
 ```
+
+<details>
+<summary>Inspect the full component diagram</summary>
 
 ```mermaid
 flowchart TD
@@ -90,6 +102,9 @@ flowchart TD
     GEN -->|Server-Sent Events| SSE
     SSE --> UI
 ```
+
+</details>
+
 
 The retriever combines vector and full-text rankings and favors exact identifier
 matches. Each request checks access again before reusing an answer. The in-memory
