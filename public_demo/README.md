@@ -1,0 +1,5 @@
+# Guest policy demo
+
+Use a separate Neon database. Apply schema.sql once as owner, then set DATABASE_URL for a limited runtime role with SELECT on passages, UPDATE on its embedding column and read/write on limits. Set CF_ACCOUNT_ID and CF_AI_TOKEN as server secrets. Install requirements.txt and run uvicorn server:app from here. Forward /api/* and /healthz to Render if serving the HTML separately. The first question indexes the public passages. Without credentials only full-text search runs.
+
+The three public policies were split with app.ingestion.chunking at 500/75. The restricted test row is a synthetic marker. Use the local app to test actual account roles. Scores combine reciprocal ranks with k=60. Citation numbers are range-checked, not proof of factual correctness. Limits behind proxies can be shared. No prompts or answers are saved by the application.

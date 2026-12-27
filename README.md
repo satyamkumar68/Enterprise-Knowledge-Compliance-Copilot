@@ -2,7 +2,7 @@
 
 **Knowledge Copilot** is a local retrieval-augmented generation (RAG) application for private documents. It searches only the documents a reader can access, shows the source behind an answer and can decline questions the documents don’t cover.
 
-[Interactive case study](https://satyamkumar68.github.io/satyamkumar68/knowledge-copilot.html) · [Run locally](#run-locally) · [Reproduce results](docs/CHUNKING.md) · [Architecture](docs/ARCHITECTURE.md) · [CI](https://github.com/satyamkumar68/Enterprise-Knowledge-Compliance-Copilot/actions/workflows/ci.yml)
+[Try live policy search](https://satyam-knowledge-copilot.vercel.app/) · [Interactive case study](https://satyamkumar68.github.io/satyamkumar68/knowledge-copilot.html) · [Run locally](#run-locally) · [Reproduce results](docs/CHUNKING.md) · [Architecture](docs/ARCHITECTURE.md) · [CI](https://github.com/satyamkumar68/Enterprise-Knowledge-Compliance-Copilot/actions/workflows/ci.yml)
 
 ## One incident, two different deadlines
 
@@ -106,6 +106,10 @@ The Compose setup uses local development credentials. Change those settings
 before deployment. See [deployment](docs/DEPLOY.md) and [security](docs/SECURITY.md).
 
 To try the screenshot example, upload [the incident playbook](eval/corpus/incident_response_playbook.md) and ask the question above. Use a fresh demo account. Local answers and timings can vary.
+
+## Public demo
+
+The [guest deployment](public_demo/) uses a separate FastAPI entry point with a fixed public corpus, PostgreSQL full-text search, BGE embeddings and reciprocal rank fusion. Cloudflare Workers AI handles generation. It excludes private uploads, accounts and the local admin surface. Use synthetic questions only. The local evaluation in this repository describes the original Ollama pipeline, not the cloud model.
 
 ## Development and tests
 
