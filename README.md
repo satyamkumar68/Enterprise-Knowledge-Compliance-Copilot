@@ -4,6 +4,10 @@
 
 [Try live policy search](https://satyam-knowledge-copilot.vercel.app/) · [Interactive case study](https://satyamkumar68.github.io/satyamkumar68/knowledge-copilot.html) · [Run locally](#run-locally) · [Reproduce results](docs/CHUNKING.md) · [Architecture](docs/ARCHITECTURE.md) · [CI](https://github.com/satyamkumar68/Enterprise-Knowledge-Compliance-Copilot/actions/workflows/ci.yml)
 
+**Try a comparison** — ask “How quickly must we respond to Sev-0 and Sev-1 incidents?” Open each citation and check the deadline against the policy. The live workspace uses a fixed public corpus. Use the local application for private documents.
+
+![Hosted Knowledge Copilot workspace](docs/guest-workspace.jpg)
+
 ## One incident, two different deadlines
 
 > What is the response SLA for a Sev-1 incident?
